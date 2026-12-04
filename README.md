@@ -133,6 +133,28 @@ hyrts run -update -- -race -count=1
 - `-update`: *(run only)* After tests pass, re-collect the selected tests and update `.hyrts/db.json`.
 - `-- <flags>`: Any flags following `--` are forwarded directly to `go test` (e.g. `-- -race -v -count=1`).
 
+### `hyrts verify`
+Runs the selection, then the **whole** suite (`go test -json ./...`), and counts the tests the selection left out whose outcome flipped (pass ↔ fail) compared with the database. Those are failures a selective run would have hidden; a safe selection keeps the count at 0. Exits `3` when a test was missed, otherwise with `go test`'s code. Run it now and then (on release tags, nightly) to measure safety.
+
+### `hyrts stats` / `hyrts stats push`
+- `hyrts stats [-project p] [-branch b] [-days n] [-json]`: summary of recorded runs per project, then per branch.
+- `hyrts stats push`: send recorded runs that were not sent yet to `$HYRTS_METRICS_URL`.
+
+---
+
+## 📊 Statistics
+
+`collect`, `run` and `verify` append one JSON line per invocation to `~/.hyrts/events.jsonl`: project (module path), repository (`host/path` of `origin`, credentials stripped), branch, commit, CI or local, test counts, why everything had to run, estimated and measured durations, exit code. **No test names, file names or source are recorded.**
+
+| Variable | Effect |
+| --- | --- |
+| `HYRTS_STATS=off` | record nothing |
+| `HYRTS_STATS_DIR` | where `events.jsonl` lives (default `~/.hyrts`) |
+| `HYRTS_PROJECT` | project name (default: module path) |
+| `HYRTS_METRICS_URL`, `HYRTS_METRICS_TOKEN` | after each command, push pending lines to a collector (5 s budget; on failure they stay local and the next push sends them; the collector ignores duplicates) |
+
+Recording or pushing never changes the exit code of a test run. `collector/` holds a Cloudflare Worker + D1 that receives these events and serves a dashboard per project and branch; its README defines every metric.
+
 ---
 
 ## 🔄 CI/CD Integration

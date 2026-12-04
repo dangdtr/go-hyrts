@@ -1,0 +1,30 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "hyrts-collector",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-03",
+  "workers_dev": false,
+  "preview_urls": false,
+  "routes": [{ "pattern": "hyrts.dangdt.com", "custom_domain": true }],
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "hyrts",
+      "database_id": "6d506891-5c55-4685-9928-290f2dc56673",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "vars": {
+    // Cloudflare Access protects everything but /v1/events and /healthz; the
+    // Worker verifies the Access JWT as well, so a missing Access policy fails closed.
+    "ACCESS_TEAM_DOMAIN": "https://dangdt.cloudflareaccess.com",
+    // Audience tag of the Access application "hyrts dashboard" (not a secret: it is in every JWT).
+    "ACCESS_AUD": "5c2cccf4e5f9914c5ce0bd54cec196bd4b0e8567772b995bc1ab4db492b37726"
+  },
+  "rules": [{ "type": "Text", "globs": ["**/*.html", "**/*.css", "**/*.ui.js"], "fallthrough": true }],
+  "observability": {
+    "enabled": true,
+    "head_sampling_rate": 1,
+    "traces": { "enabled": true, "head_sampling_rate": 1 }
+  }
+}

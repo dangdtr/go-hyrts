@@ -1,0 +1,24 @@
+{
+  "name": "hyrts-collector",
+  "private": true,
+  "type": "module",
+  "description": "Receives go-hyrts run statistics and serves the dashboard (Cloudflare Worker + D1)",
+  "scripts": {
+    "dev": "wrangler dev",
+    "types": "wrangler types",
+    "typecheck": "wrangler types --check && tsc --noEmit",
+    "test": "vitest run",
+    "check": "pnpm run typecheck && pnpm run test",
+    "migrate": "wrangler d1 migrations apply hyrts --remote",
+    "deploy": "pnpm run check && wrangler d1 migrations apply hyrts --remote && wrangler deploy"
+  },
+  "devDependencies": {
+    "@cloudflare/vitest-plugin": "1.10.2",
+    "typescript": "^6.0.3",
+    "vitest": "^5.1.2",
+    "wrangler": "4.170.0"
+  },
+  "dependencies": {
+    "jose": "6.2.19"
+  }
+}

@@ -23,6 +23,7 @@ import (
 	"github.com/dangdtr/go-hyrts/internal/gotool"
 	"github.com/dangdtr/go-hyrts/internal/runner"
 	"github.com/dangdtr/go-hyrts/internal/selector"
+	"github.com/dangdtr/go-hyrts/internal/stats"
 )
 
 const usage = `hyrts: hybrid regression test selection for Go
@@ -32,6 +33,12 @@ usage:
   hyrts select  [flags]            print the tests affected by changes since collect
   hyrts run     [flags] [-- go test flags]
                                    run only the affected tests
+  hyrts verify  [flags] [-- go test flags]
+                                   run every test and count the failures the
+                                   selection would have missed
+  hyrts stats   [-project p] [-branch b] [-days n] [-json]
+                                   summarize recorded runs per project and branch
+  hyrts stats push                 send recorded runs to $HYRTS_METRICS_URL
 
 common flags:
   -C dir      module directory (default .)
@@ -53,6 +60,13 @@ select/run flags:
   -always re  always select tests whose "importpath.Name" matches re
   -n          print the go test command without running it (run only)
   -update     after running, re-collect the selected tests (run only)
+
+statistics:
+  collect, run and verify append one line per invocation to
+  ~/.hyrts/events.jsonl (counts and durations, no test names). Set
+  HYRTS_STATS=off to stop, HYRTS_STATS_DIR to move the file,
+  HYRTS_METRICS_URL and HYRTS_METRICS_TOKEN to push each line to a collector,
+  HYRTS_PROJECT to override the project name (default: module path).
 `
 
 type common struct {
@@ -91,13 +105,20 @@ func Main(args []string, stdout, stderr io.Writer) int {
 		err = cmdSelect(args[1:], stdout, stderr, false)
 	case "run":
 		err = cmdSelect(args[1:], stdout, stderr, true)
+	case "verify":
+		err = cmdVerify(args[1:], stdout, stderr)
+	case "stats":
+		err = cmdStats(args[1:], stdout, stderr)
 	default:
 		err = fmt.Errorf("unknown command %q\n\n%s", args[0], usage)
 	}
 	var exit *exec.ExitError
+	var code exitCode
 	switch {
 	case err == nil:
 		return 0
+	case errors.As(err, &code):
+		return int(code)
 	case errors.As(err, &exit):
 		return exit.ExitCode()
 	default:
@@ -153,6 +174,11 @@ func cmdCollect(args []string, stdout, stderr io.Writer) error {
 				return err
 			}
 			fmt.Fprintf(stdout, "hyrts: updated %d of %d tests in %s -> %s\n", n, len(r.Tests), time.Since(start).Round(time.Second), dbPath)
+			e := newEvent("collect-update", root, old)
+			fillSelection(e, old, r)
+			e.WallSec = time.Since(start).Seconds()
+			e.UpdateSec = e.WallSec
+			stats.Record(e, stderr)
 			return nil
 		}
 		if err == nil {
@@ -170,11 +196,20 @@ func cmdCollect(args []string, stdout, stderr io.Writer) error {
 		return err
 	}
 	counts := map[string]int{}
+	var sum float64
 	for _, t := range d.Tests {
 		counts[t.Status]++
+		sum += t.Seconds
 	}
 	fmt.Fprintf(stdout, "hyrts: collected %d tests (%d pass, %d fail, %d skip) in %s -> %s\n",
 		len(d.Tests), counts["pass"], counts["fail"], counts["skip"], time.Since(start).Round(time.Second), dbPath)
+	e := newEvent("collect", root, d)
+	e.TestsTotal, e.TestsSelected = len(d.Tests), len(d.Tests)
+	e.EstFullSec, e.EstSelectedSec = sum, sum
+	e.Pass, e.Fail, e.Skip = counts["pass"], counts["fail"], counts["skip"]
+	e.WallSec = time.Since(start).Seconds()
+	e.UpdateSec = e.WallSec
+	stats.Record(e, stderr)
 	return nil
 }
 
@@ -215,7 +250,7 @@ func prior(d *db.DB) map[string]float64 {
 	return out
 }
 
-func cmdSelect(args []string, stdout, stderr io.Writer, run bool) error {
+func cmdSelect(args []string, stdout, stderr io.Writer, run bool) (err error) {
 	var goFlags []string
 	for i, a := range args {
 		if a == "--" {
@@ -254,6 +289,7 @@ func cmdSelect(args []string, stdout, stderr io.Writer, run bool) error {
 	if *asJSON && !run {
 		return json.NewEncoder(stdout).Encode(jsonResult(r))
 	}
+	selectSec := time.Since(start).Seconds()
 	report(stdout, r, *explain, time.Since(start))
 	if !run {
 		for p, names := range r.ByPackage() {
@@ -267,21 +303,38 @@ func cmdSelect(args []string, stdout, stderr io.Writer, run bool) error {
 		goFlags = append([]string{"-tags", c.tags}, goFlags...)
 	}
 	gargs := runner.Args(r, goFlags)
+	if gargs != nil {
+		fmt.Fprintln(stderr, "hyrts: go", shellJoin(gargs))
+	}
+	if *dry { // a dry run is not a run: nothing is recorded
+		if gargs == nil {
+			fmt.Fprintln(stdout, "hyrts: no test is affected; nothing to run")
+		}
+		return nil
+	}
+	e := newEvent("run", root, old)
+	fillSelection(e, old, r)
+	e.SelectSec = selectSec
+	defer func() {
+		e.WallSec = time.Since(start).Seconds()
+		e.Exit = exitOf(err)
+		stats.Record(e, stderr)
+	}()
 	if gargs == nil {
 		fmt.Fprintln(stdout, "hyrts: no test is affected; nothing to run")
 		if *update {
-			_, err := incremental(context.Background(), cf.options(root, c.tags, stderr), dbPath, old, r)
+			ustart := time.Now()
+			_, err = incremental(context.Background(), cf.options(root, c.tags, stderr), dbPath, old, r)
+			e.UpdateSec = time.Since(ustart).Seconds()
 			return err
 		}
 		return nil
 	}
-	fmt.Fprintln(stderr, "hyrts: go", shellJoin(gargs))
-	if *dry {
-		return nil
-	}
 	cmd := exec.Command("go", gargs...)
 	cmd.Dir, cmd.Stdout, cmd.Stderr, cmd.Stdin = root, stdout, stderr, os.Stdin
+	tstart := time.Now()
 	runErr := cmd.Run()
+	e.TestSec = time.Since(tstart).Seconds()
 	if *update {
 		// Like HyRTS's offline mode: results first, dependencies afterwards.
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
@@ -299,9 +352,51 @@ func cmdSelect(args []string, stdout, stderr io.Writer, run bool) error {
 		} else if _, err := incremental(ctx, o, dbPath, old, r); err != nil {
 			return err
 		}
+		e.UpdateSec = time.Since(ustart).Seconds()
 		fmt.Fprintf(stderr, "hyrts: dependencies updated in %s\n", time.Since(ustart).Round(time.Second))
 	}
 	return runErr
+}
+
+// exitCode is an error that carries the process exit code.
+type exitCode int
+
+func (c exitCode) Error() string { return fmt.Sprintf("exit status %d", int(c)) }
+
+func exitOf(err error) int {
+	var exit *exec.ExitError
+	var code exitCode
+	switch {
+	case err == nil:
+		return 0
+	case errors.As(err, &code):
+		return int(code)
+	case errors.As(err, &exit):
+		return exit.ExitCode()
+	default:
+		return 2
+	}
+}
+
+func newEvent(kind, root string, d *db.DB) *stats.Event {
+	gover := d.GoVersion
+	if gover == "" {
+		gover = gotool.Version(root)
+	}
+	return stats.New(kind, root, d.Module, gover)
+}
+
+// fillSelection copies what the selection decided into e.
+func fillSelection(e *stats.Event, old *db.DB, r *selector.Result) {
+	n, total, sec, totSec := r.Summary()
+	e.TestsTotal, e.TestsSelected = total, n
+	e.EstFullSec, e.EstSelectedSec = totSec, sec
+	e.Packages = len(r.ByPackage())
+	e.ChangedFiles, e.UnusedFiles = len(r.Changed), len(r.Unused)
+	e.All, e.AllKind, e.AllReason = r.All, r.AllKind, r.AllReason
+	if !old.Collected.IsZero() {
+		e.DBAgeSec = time.Since(old.Collected).Seconds()
+	}
 }
 
 func selectTests(root, dbPath, tags, always string) (*db.DB, *selector.Result, error) {

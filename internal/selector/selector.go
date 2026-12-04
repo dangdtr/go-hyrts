@@ -37,6 +37,7 @@ type Test struct {
 // Result is a selection with the reason for every selected test.
 type Result struct {
 	All       bool
+	AllKind   string // go_version, build_tags, go_mod or vendor; set with All
 	AllReason string
 	Tests     map[string]Test     // every current test, by id
 	Selected  map[string][]string // id -> reasons
@@ -56,9 +57,9 @@ func Select(old *db.DB, g *gotool.Graph, cur snapshot.Snapshot, goVersion string
 	s.universe()
 	switch {
 	case old.GoVersion != goVersion:
-		s.all(fmt.Sprintf("Go version changed (%s -> %s)", old.GoVersion, goVersion))
+		s.all("go_version", fmt.Sprintf("Go version changed (%s -> %s)", old.GoVersion, goVersion))
 	case old.Tags != o.Tags:
-		s.all(fmt.Sprintf("build tags changed (%q -> %q)", old.Tags, o.Tags))
+		s.all("build_tags", fmt.Sprintf("build tags changed (%q -> %q)", old.Tags, o.Tags))
 	}
 	s.diffFiles()
 	if s.r.All {
@@ -110,9 +111,9 @@ type sel struct {
 	byPkg  map[string][]string // pkg -> current test ids
 }
 
-func (s *sel) all(reason string) {
+func (s *sel) all(kind, reason string) {
 	if !s.r.All {
-		s.r.All, s.r.AllReason = true, reason
+		s.r.All, s.r.AllKind, s.r.AllReason = true, kind, reason
 	}
 }
 
@@ -180,9 +181,9 @@ func (s *sel) diffFiles() {
 	for _, rel := range s.r.Changed {
 		switch {
 		case rel == "go.mod" || rel == "go.sum" || rel == "go.work" || rel == "go.work.sum":
-			s.all(rel + " changed")
+			s.all("go_mod", rel+" changed")
 		case strings.HasPrefix(rel, "vendor/"):
-			s.all("vendored dependency changed: " + rel)
+			s.all("vendor", "vendored dependency changed: "+rel)
 		}
 	}
 }

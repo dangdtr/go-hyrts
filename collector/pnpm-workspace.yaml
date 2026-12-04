@@ -1,0 +1,4 @@
+# Only these packages may run install scripts (workerd and esbuild fetch their native binaries).
+allowBuilds:
+  esbuild: true
+  workerd: true

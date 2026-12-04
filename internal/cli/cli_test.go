@@ -8,6 +8,9 @@ import (
 	"sort"
 	"strings"
 	"testing"
+
+	"github.com/dangdtr/go-hyrts/internal/db"
+	"github.com/dangdtr/go-hyrts/internal/stats"
 )
 
 var fixture = map[string]string{
@@ -245,5 +248,128 @@ func TestUpdate(t *testing.T) {
 	writeFiles(t, root, map[string]string{"calc/calc.go": strings.Replace(calc, "(a + b) * Scale", "(b + a) * Scale", 1)})
 	if _, ids := selected(t, root); strings.Join(ids, " ") != "app.TestSum calc.TestAdd" {
 		t.Errorf("change to Add: %v, want app.TestSum calc.TestAdd", ids)
+	}
+}
+
+func TestMain(m *testing.M) {
+	// Never write to the developer's ~/.hyrts or push from tests.
+	dir, err := os.MkdirTemp("", "hyrts-stats")
+	if err != nil {
+		panic(err)
+	}
+	os.Setenv("HYRTS_STATS_DIR", dir)
+	os.Unsetenv("HYRTS_METRICS_URL")
+	code := m.Run()
+	os.RemoveAll(dir)
+	os.Exit(code)
+}
+
+func loadEvents(t *testing.T) []stats.Event {
+	t.Helper()
+	es, err := stats.Load(os.Getenv("HYRTS_STATS_DIR"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return es
+}
+
+// TestStatsAndVerify checks the events of collect, run and verify, and that
+// verify reports a test whose outcome flipped without being selected.
+func TestStatsAndVerify(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds and runs a module")
+	}
+	t.Setenv("HYRTS_STATS_DIR", t.TempDir())
+	t.Setenv("HYRTS_PROJECT", "")
+	root := t.TempDir()
+	writeFiles(t, root, fixture)
+	mustRun(t, "collect", "-C", root, "-j", "2")
+
+	// Break Mul: run selects TestMul only and fails.
+	writeFiles(t, root, map[string]string{"calc/calc.go": strings.Replace(fixture["calc/calc.go"], "a * b * Scale", "a + b*Scale", 1)})
+	var out, errb bytes.Buffer
+	if code := Main([]string{"run", "-C", root}, &out, &errb); code == 0 {
+		t.Fatalf("run should fail: %s%s", out.String(), errb.String())
+	}
+	// verify: TestMul flipped pass -> fail but was selected, so nothing is missed.
+	out.Reset()
+	if code := Main([]string{"verify", "-C", root}, &out, &errb); code != 1 {
+		t.Fatalf("verify exit %d, want go test's 1: %s", code, out.String())
+	}
+	if !strings.Contains(out.String(), "1 changed outcome, 0 missed") {
+		t.Fatalf("verify: %s", out.String())
+	}
+
+	// Forge an incomplete record: TestHi is recorded as depending on nothing,
+	// so breaking Hi does not select it, and only verify sees the failure.
+	dbPath := filepath.Join(root, ".hyrts", "db.json")
+	d, err := db.Load(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hi := d.Tests["example.com/demo/other.TestHi"]
+	hi.Funcs, hi.Paths, hi.Dirs = nil, nil, nil
+	if err := d.Save(dbPath); err != nil {
+		t.Fatal(err)
+	}
+	writeFiles(t, root, map[string]string{
+		"calc/calc.go":   fixture["calc/calc.go"],
+		"other/other.go": strings.Replace(fixture["other/other.go"], `"hi"`, `"ho"`, 1),
+	})
+	out.Reset()
+	if code := Main([]string{"verify", "-C", root}, &out, &errb); code != 3 {
+		t.Fatalf("verify exit %d, want 3: %s", code, out.String())
+	}
+	if !strings.Contains(out.String(), "missed example.com/demo/other.TestHi (pass -> fail)") {
+		t.Fatalf("verify: %s", out.String())
+	}
+
+	es := loadEvents(t)
+	var kinds []string
+	for _, e := range es {
+		kinds = append(kinds, e.Kind)
+	}
+	if strings.Join(kinds, " ") != "collect run verify verify" {
+		t.Fatalf("events: %v", kinds)
+	}
+	c, r, v1, v2 := es[0], es[1], es[2], es[3]
+	if c.Project != "example.com/demo" || c.TestsTotal != 6 || c.Pass != 6 || c.WallSec <= 0 {
+		t.Errorf("collect: %+v", c)
+	}
+	if r.TestsTotal != 6 || r.TestsSelected != 1 || r.Packages != 1 || r.ChangedFiles != 1 || r.All ||
+		r.Exit != 1 || r.TestSec <= 0 || r.EstFullSec < r.EstSelectedSec || r.DBAgeSec <= 0 {
+		t.Errorf("run: %+v", r)
+	}
+	if v1.Missed != 0 || v1.Changed != 1 || v1.Fail != 1 || v2.Missed != 1 || v2.Exit != 3 {
+		t.Errorf("verify: %+v / %+v", v1, v2)
+	}
+
+	// The summary sees one project with one selective run.
+	out.Reset()
+	if code := Main([]string{"stats", "-json"}, &out, &errb); code != 0 {
+		t.Fatalf("stats: %s", errb.String())
+	}
+	var sums []stats.Summary
+	if err := json.Unmarshal(out.Bytes(), &sums); err != nil || len(sums) == 0 {
+		t.Fatalf("%v: %s", err, out.String())
+	}
+	if s := sums[0]; s.Project != "example.com/demo" || s.Runs != 1 || s.FailRuns != 1 || s.Verifies != 2 || s.Missed != 1 {
+		t.Errorf("summary: %+v", s)
+	}
+}
+
+func TestAllKind(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds and runs a module")
+	}
+	t.Setenv("HYRTS_STATS_DIR", t.TempDir())
+	root := t.TempDir()
+	writeFiles(t, root, fixture)
+	mustRun(t, "collect", "-C", root, "-j", "2")
+	writeFiles(t, root, map[string]string{"go.mod": fixture["go.mod"] + "\n// touched\n"})
+	mustRun(t, "run", "-C", root)
+	es := loadEvents(t)
+	if e := es[len(es)-1]; !e.All || e.AllKind != "go_mod" || e.TestsSelected != e.TestsTotal {
+		t.Fatalf("%+v", e)
 	}
 }

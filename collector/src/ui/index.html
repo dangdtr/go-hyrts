@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>hyrts · hiệu quả chọn test</title>
+<link rel="stylesheet" href="/ui/style.css">
+</head>
+<body>
+<div class="viz-root">
+  <header class="top">
+    <div>
+      <h1>hyrts <span class="muted">· hiệu quả chọn test</span></h1>
+      <nav id="crumbs" aria-label="Cấp xem"></nav>
+    </div>
+    <div class="who" id="who"></div>
+  </header>
+
+  <form id="filters" class="filters" aria-label="Bộ lọc">
+    <label>Khoảng thời gian
+      <select name="days">
+        <option value="7">7 ngày</option>
+        <option value="30" selected>30 ngày</option>
+        <option value="90">90 ngày</option>
+        <option value="365">365 ngày</option>
+      </select>
+    </label>
+    <label>Dự án <select name="project"><option value="">Tất cả</option></select></label>
+    <label>Nhánh <select name="branch"><option value="">Tất cả</option></select></label>
+    <label>Nguồn
+      <select name="source">
+        <option value="">CI và local</option>
+        <option value="ci">CI</option>
+        <option value="local">Local</option>
+      </select>
+    </label>
+  </form>
+
+  <main id="main" aria-live="polite">
+    <p class="muted">Đang tải…</p>
+  </main>
+
+  <footer class="muted small">
+    Cách tính từng chỉ số và ngưỡng đánh giá: <code>collector/README.md</code> trong repo go-hyrts.
+    Thời gian tiết kiệm là ước tính từ thời gian từng test lúc <code>hyrts collect</code>.
+  </footer>
+  <div id="tip" class="tip" role="status" hidden></div>
+</div>
+<script src="/ui/app.js" type="module"></script>
+</body>
+</html>
